@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  toolkit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SPARK_LOCAL_IP: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+      - run: python -m pip install -e '.[local,dev]'
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest -q
+      - run: python examples/aws/build_bundle.py
+      - run: npm ci
+        working-directory: infra
+      - run: npm run synth -- --quiet
+        working-directory: infra
+      - run: docker build -t iceberg-etl .
+      - run: |
+          docker volume create iceberg-ci
+          docker run --rm -v iceberg-ci:/state iceberg-etl run \
+            --config examples/orders.yaml --warehouse /state/warehouse > smoke.log
+          cat smoke.log
+          jq -e 'select(.event == "completed" and .rows == 2 and .checkpoint == 2)' smoke.log
