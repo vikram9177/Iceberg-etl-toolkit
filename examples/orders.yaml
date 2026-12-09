@@ -1,0 +1,14 @@
+source:
+  path: examples/orders.jsonl
+  format: json
+target: lake.demo.orders
+schema:
+  order_id: bigint
+  sequence: bigint
+  order_day: date
+  status: string
+keys: [order_id]
+not_null: [order_day, status]
+watermark: sequence
+partitions: [order_day]
+add_columns: false
