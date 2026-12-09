@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77,<83"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "iceberg-etl-toolkit"
+version = "0.1.0"
+description = "Configuration-driven ETL for Apache Iceberg and PySpark"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10,<3.13"
+dependencies = ["PyYAML==6.0.3"]
+
+[project.optional-dependencies]
+local = ["pyspark==3.5.8"]
+dev = ["build==1.2.2.post1", "pytest==8.4.2", "ruff==0.14.10"]
+
+[project.scripts]
+iceberg-etl = "iceberg_etl.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: starts Spark with the Iceberg JVM runtime"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
