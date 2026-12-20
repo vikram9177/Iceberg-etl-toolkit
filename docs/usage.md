@@ -14,6 +14,7 @@ See [orders.yaml](../examples/orders.yaml) for a complete configuration. Run com
 | `partitions` | Optional identity partition columns used when creating a table. Existing partition specs are managed through Iceberg DDL. |
 | `add_columns` | Allows adding new nullable columns to existing tables. Defaults to false. |
 | `compact_bytes` | Compaction target file size in bytes. Defaults to 128 MiB, with a range of 1 MiB to 1 GiB. |
+| `quarantine` | Optional. Sends rows that fail null or key checks to a separate Iceberg table instead of failing the run. See [Row quarantine](#row-quarantine). |
 
 NDJSON is read with an explicit schema in Spark's fail-fast mode. Unexpected JSON fields are ignored by Spark and absent fields become null. Use `not_null` for required values. The Parquet dataset schema must match the configured columns and types. Use bounded batches whose files share one physical schema. Schema evolution adds optional top-level fields. Historical rows read null for fields added later.
 
@@ -42,6 +43,30 @@ try:
 finally:
     spark.stop()
 ```
+
+## Row quarantine
+
+By default, one bad row fails the whole run and nothing is written. Add a `quarantine` block to keep good rows flowing and set bad rows aside for review. See [orders-quarantine.yaml](../examples/orders-quarantine.yaml).
+
+```yaml
+quarantine:
+  target: lake.demo.orders_rejected  # same catalog as target, different table
+  max_fraction: 0.1                  # optional, default 0.1
+```
+
+- A row is quarantined when a key, `not_null` column or the watermark is null, or when its key appears more than once in the selected batch. Every row of a duplicate key group is quarantined, because the pipeline cannot tell which copy is correct.
+- The quarantine table has the configured columns plus `_etl_reason` (comma-separated reasons such as `null:status` or `duplicate_key`), `_etl_row_hash` and `_etl_quarantined_at`. It is created on the first run and gains new columns together with the target when `add_columns` is true.
+- If more than `max_fraction` of the rows being considered fail, the run fails and writes nothing. This stops a broken file from being quietly quarantined in full. Raise the limit to `1` to always quarantine.
+- Schema mismatches and unparseable JSON still fail the run, because they usually mean the whole file is wrong.
+- Rejected rows are committed to the quarantine table before the good rows are merged into the target. These are two Iceberg commits. If the target merge fails, a retry skips rows already quarantined.
+- A row already in the quarantine table, matched by `_etl_row_hash`, is skipped on later runs. Quarantined rows with a watermark above the checkpoint are therefore not counted again. To retry a row, delete it from the quarantine table, publish the fix, and run again.
+- The `run` result adds `quarantined`, the number of rows newly quarantined, and `quality`, a count of rows per reason. A row with two reasons counts once under each. `rows` is the number of good rows merged.
+
+```bash
+iceberg-etl run --config examples/orders-quarantine.yaml --warehouse .state/warehouse
+```
+
+In a fresh warehouse this merges orders `201`, `204` and `205`, reports checkpoint `6`, and quarantines order `202` for a missing status and both copies of order `203` as duplicates.
 
 ## Operational commands
 

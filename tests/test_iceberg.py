@@ -128,3 +128,98 @@ def test_compaction_rewrites_small_files_within_a_partition(spark, tmp_path):
     assert rewrites[0]["added_data_files_count"] == 1
     assert tables.checkpoint(spark, cfg) == 5
     assert spark.table(cfg.table_name).count() == 5
+
+
+def test_classify_flags_null_and_duplicate_rows(spark):
+    from iceberg_etl.quality import REASONS, classify, summarize
+
+    frame = spark.createDataFrame(
+        [(1, 1, "a"), (2, 2, None), (3, 3, "a"), (3, 4, "b"), (None, 5, "a"), (4, None, None)],
+        "id bigint, seq bigint, category string",
+    )
+    classified = classify(frame, ("id", "category", "seq"), ("id",))
+    assert {row.seq: row[REASONS] for row in classified.collect()} == {
+        1: [],
+        2: ["null:category"],
+        3: ["duplicate_key"],
+        4: ["duplicate_key"],
+        5: ["null:id"],
+        None: ["null:category", "null:seq"],
+    }
+    assert summarize(classified) == (
+        6,
+        5,
+        {"duplicate_key": 2, "null:category": 2, "null:id": 1, "null:seq": 1},
+    )
+
+
+def test_quarantine_diverts_bad_rows_and_is_idempotent(spark, tmp_path):
+    from iceberg_etl import tables
+    from iceberg_etl.pipeline import run
+    from iceberg_etl.quality import QualityError
+
+    source = tmp_path / "batch.jsonl"
+    cfg = config(
+        source,
+        "quarantined",
+        quarantine={"target": "lake.demo.quarantined_rejects", "max_fraction": 0.5},
+    )
+    rejects = cfg.quarantine.table_name
+    write(
+        source,
+        {"id": 1, "seq": 1, "category": "a"},
+        {"id": 2, "seq": 2, "category": "a"},
+        {"id": 3, "seq": 3},
+        {"id": 4, "seq": 4, "category": "b"},
+        {"id": 5, "seq": 5, "category": "b"},
+        {"id": 5, "seq": 6, "category": "c"},
+    )
+    assert run(spark, cfg) == {
+        "rows": 3,
+        "checkpoint": 4,
+        "quarantined": 3,
+        "quality": {"duplicate_key": 2, "null:category": 1},
+    }
+    assert sorted(row.id for row in spark.table(cfg.table_name).collect()) == [1, 2, 4]
+    assert sorted((row.id, row.seq, row._etl_reason) for row in spark.table(rejects).collect()) == [
+        (3, 3, "null:category"),
+        (5, 5, "duplicate_key"),
+        (5, 6, "duplicate_key"),
+    ]
+
+    # The duplicates sit above the checkpoint, but rows already quarantined are skipped.
+    assert run(spark, cfg) == {"rows": 0, "checkpoint": 4, "quarantined": 0, "quality": {}}
+    assert spark.table(rejects).count() == 3
+
+    # Deleting a row from quarantine makes the next run consider it again.
+    spark.sql(f"DELETE FROM {rejects} WHERE seq = 6")
+    write(source, {"id": 5, "seq": 6, "category": "c"})
+    assert run(spark, cfg)["rows"] == 1
+    assert tables.checkpoint(spark, cfg) == 6
+
+    write(source, {"id": 6, "seq": 7}, {"id": 7, "seq": 8}, {"id": 8, "seq": 9, "category": "a"})
+    with pytest.raises(QualityError, match="above quarantine.max_fraction"):
+        run(spark, cfg)
+    assert tables.checkpoint(spark, cfg) == 6
+    assert spark.table(rejects).count() == 2
+
+
+def test_quarantine_captures_null_watermarks(spark, tmp_path):
+    from iceberg_etl.pipeline import run
+
+    source = tmp_path / "batch.jsonl"
+    cfg = config(
+        source,
+        "null_watermark",
+        quarantine={"target": "lake.demo.null_watermark_rejects", "max_fraction": 1},
+    )
+    write(source, {"id": 1, "seq": 1, "category": "a"})
+    run(spark, cfg)
+    write(source, {"id": 2, "category": "a"}, {"id": 3, "seq": 2, "category": "a"})
+    assert run(spark, cfg) == {
+        "rows": 1,
+        "checkpoint": 2,
+        "quarantined": 1,
+        "quality": {"null:seq": 1},
+    }
+    assert [row.id for row in spark.table(cfg.quarantine.table_name).collect()] == [2]

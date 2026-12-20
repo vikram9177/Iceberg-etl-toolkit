@@ -23,31 +23,66 @@ def checkpoint(spark, config):
     return spark.table(config.table_name).agg(F.max(config.watermark)).first()[0]
 
 
-def prepare(spark, config):
+QUARANTINE_COLUMNS = {
+    "_etl_reason": "string",
+    "_etl_row_hash": "string",
+    "_etl_quarantined_at": "timestamp",
+}
+
+
+def ensure(spark, parts, schema, partitions, add_columns):
     """Create a format v2 table or add new optional columns."""
-    table = config.table_name
-    if not exists(spark, config):
-        catalog, namespace, _ = config.table
+    table = ".".join(map(quoted, parts))
+    if not spark.catalog.tableExists(table):
+        catalog, namespace, _ = parts
         spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {quoted(catalog)}.{quoted(namespace)}")
         partition_sql = ""
-        if config.partitions:
-            partition_sql = "PARTITIONED BY (" + ", ".join(map(quoted, config.partitions)) + ")"
+        if partitions:
+            partition_sql = "PARTITIONED BY (" + ", ".join(map(quoted, partitions)) + ")"
         spark.sql(
-            f"CREATE TABLE IF NOT EXISTS {table} ({definition(config.schema)}) USING iceberg "
+            f"CREATE TABLE IF NOT EXISTS {table} ({definition(schema)}) USING iceberg "
             f"{partition_sql} TBLPROPERTIES ('format-version'='2', "
             "'write.distribution-mode'='hash', 'commit.retry.num-retries'='4')"
         )
     actual = types(spark.table(table))
-    incompatible = sorted(
-        name for name, dtype in actual.items() if config.schema.get(name) != dtype
-    )
+    incompatible = sorted(name for name, dtype in actual.items() if schema.get(name) != dtype)
     if incompatible:
-        raise QualityError(f"Target columns removed or changed: {', '.join(incompatible)}")
-    additions = {name: dtype for name, dtype in config.schema.items() if name not in actual}
+        raise QualityError(
+            f"Columns removed or changed in {'.'.join(parts)}: {', '.join(incompatible)}"
+        )
+    additions = {name: dtype for name, dtype in schema.items() if name not in actual}
     if additions:
-        if not config.add_columns:
+        if not add_columns:
             raise QualityError("New columns require add_columns: true")
         spark.sql(f"ALTER TABLE {table} ADD COLUMNS ({definition(additions)})")
+
+
+def prepare(spark, config):
+    """Create or evolve the target table, and the quarantine table when configured."""
+    ensure(spark, config.table, config.schema, config.partitions, config.add_columns)
+    if config.quarantine is not None:
+        ensure(
+            spark,
+            config.quarantine.table,
+            {**config.schema, **QUARANTINE_COLUMNS},
+            (),
+            config.add_columns,
+        )
+
+
+def quarantine(spark, config, view):
+    """Insert rejected rows, skipping rows already quarantined.
+
+    The view must hold at most one row per _etl_row_hash.
+    """
+    columns = {**config.schema, **QUARANTINE_COLUMNS}
+    names = ", ".join(map(quoted, columns))
+    values = ", ".join(f"s.{quoted(name)}" for name in columns)
+    spark.sql(
+        f"MERGE INTO {config.quarantine.table_name} t USING {quoted(view)} s "
+        "ON t.`_etl_row_hash` = s.`_etl_row_hash` "
+        f"WHEN NOT MATCHED THEN INSERT ({names}) VALUES ({values})"
+    )
 
 
 def merge(spark, config, view):

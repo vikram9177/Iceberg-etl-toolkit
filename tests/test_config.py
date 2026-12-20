@@ -35,6 +35,13 @@ def raw():
         {"schema": {"id": "string); DROP TABLE orders"}},
         {"source": {"path": "", "format": "json"}},
         {"unknown": "option"},
+        {"quarantine": "lake.demo.rejects"},
+        {"quarantine": {"target": "other.demo.rejects"}},
+        {"quarantine": {"target": "lake.demo.orders"}},
+        {"quarantine": {"target": "lake.demo.rejects", "max_fraction": 0}},
+        {"quarantine": {"target": "lake.demo.rejects", "max_fraction": 1.5}},
+        {"quarantine": {"target": "lake.demo.rejects", "max_fraction": True}},
+        {"quarantine": {"target": "lake.demo.rejects", "unknown": 1}},
     ],
 )
 def test_reject_invalid_config(change):
@@ -51,6 +58,20 @@ def test_config_has_semantic_defaults_and_copies_schema():
     assert "new" not in config.schema
     assert config.table_name == "`lake`.`demo`.`orders`"
     assert config.compact_bytes == 128 * 1024**2
+
+
+def test_quarantine_is_optional_with_a_safe_default_limit():
+    assert parse(raw()).quarantine is None
+    config = parse({**raw(), "quarantine": {"target": "lake.demo.rejects"}})
+    assert config.quarantine.table_name == "`lake`.`demo`.`rejects`"
+    assert config.quarantine.max_fraction == 0.1
+    relaxed = parse({**raw(), "quarantine": {"target": "lake.demo.rejects", "max_fraction": 1}})
+    assert relaxed.quarantine.max_fraction == 1.0
+
+
+def test_quarantine_example_is_valid():
+    config = load(EXAMPLE.with_name("orders-quarantine.yaml"))
+    assert config.quarantine.label == "lake.demo.orders_rejected"
 
 
 def test_reject_duplicate_yaml_key(tmp_path):

@@ -59,6 +59,41 @@ def columns(value, known):
 
 
 @dataclass(frozen=True)
+class Quarantine:
+    """Where rows that fail quality checks go instead of failing the run."""
+
+    table: tuple[str, str, str]
+    max_fraction: float
+
+    @property
+    def table_name(self):
+        return ".".join(f"`{part}`" for part in self.table)
+
+    @property
+    def label(self):
+        return ".".join(self.table)
+
+
+def target(value, name):
+    if not isinstance(value, str) or len(value.split(".")) != 3:
+        raise ConfigError(f"{name} must be catalog.namespace.table")
+    return tuple(map(identifier, value.split(".")))
+
+
+def quarantine(value, table):
+    cfg = mapping(value, required=("target",), optional=("max_fraction",))
+    q_table = target(cfg["target"], "quarantine.target")
+    if q_table[0] != table[0]:
+        raise ConfigError("quarantine.target must use the same catalog as target")
+    if q_table == table:
+        raise ConfigError("quarantine.target must be a different table from target")
+    max_fraction = cfg.get("max_fraction", 0.1)
+    if type(max_fraction) not in (int, float) or not 0 < max_fraction <= 1:
+        raise ConfigError("quarantine.max_fraction must be a number above 0 and at most 1")
+    return Quarantine(q_table, float(max_fraction))
+
+
+@dataclass(frozen=True)
 class Pipeline:
     source_path: str
     source_format: str
@@ -70,6 +105,7 @@ class Pipeline:
     partitions: tuple[str, ...]
     add_columns: bool
     compact_bytes: int
+    quarantine: Quarantine | None = None
 
     @property
     def table_name(self):
@@ -90,6 +126,7 @@ def parse(raw):
             "partitions",
             "add_columns",
             "compact_bytes",
+            "quarantine",
         ),
     )
     source = mapping(cfg["source"], required=("path", "format"))
@@ -97,9 +134,7 @@ def parse(raw):
         raise ConfigError("source.path must be a nonempty string")
     if source["format"] not in ("json", "parquet"):
         raise ConfigError("source.format must be json or parquet")
-    if not isinstance(cfg["target"], str) or len(cfg["target"].split(".")) != 3:
-        raise ConfigError("target must be catalog.namespace.table")
-    table = tuple(map(identifier, cfg["target"].split(".")))
+    table = target(cfg["target"], "target")
     schema = cfg["schema"]
     if not isinstance(schema, dict) or not schema:
         raise ConfigError("schema must be a nonempty mapping of columns to types")
@@ -121,6 +156,9 @@ def parse(raw):
     compact_bytes = cfg.get("compact_bytes", 128 * 1024**2)
     if type(compact_bytes) is not int or not 1024**2 <= compact_bytes <= 1024**3:
         raise ConfigError("compact_bytes must be between 1 MiB and 1 GiB")
+    quarantined = None
+    if cfg.get("quarantine") is not None:
+        quarantined = quarantine(cfg["quarantine"], table)
     return Pipeline(
         source["path"],
         source["format"],
@@ -132,6 +170,7 @@ def parse(raw):
         partitions,
         add_columns,
         compact_bytes,
+        quarantined,
     )
 
 
