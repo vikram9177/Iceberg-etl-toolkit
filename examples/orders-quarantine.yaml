@@ -1,0 +1,16 @@
+source:
+  path: examples/orders-mixed.jsonl
+  format: json
+target: lake.demo.orders_checked
+schema:
+  order_id: bigint
+  sequence: bigint
+  order_day: date
+  status: string
+keys: [order_id]
+not_null: [order_day, status]
+watermark: sequence
+partitions: [order_day]
+quarantine:
+  target: lake.demo.orders_rejected
+  max_fraction: 0.5

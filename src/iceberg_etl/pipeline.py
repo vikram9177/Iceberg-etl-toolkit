@@ -6,7 +6,18 @@ from pyspark.sql import functions as F
 
 from . import tables
 from .config import ConfigError
-from .quality import QualityError, require_non_null, require_schema, require_unique, types
+from .quality import (
+    REASONS,
+    QualityError,
+    classify,
+    require_non_null,
+    require_schema,
+    require_unique,
+    summarize,
+    types,
+)
+
+HASH = "_etl_row_hash"
 
 
 def run(spark, config, transform=None):
@@ -32,10 +43,13 @@ def run(spark, config, transform=None):
     require_schema(source, config.schema)
 
     if config.watermark:
-        # Reject null watermarks before the filter can silently remove them.
-        require_non_null(source, (config.watermark,))
+        watermark = F.col(config.watermark)
+        if config.quarantine is None:
+            # Reject null watermarks before the filter can silently remove them.
+            require_non_null(source, (config.watermark,))
         if previous is not None:
-            source = source.where(F.col(config.watermark) > previous)
+            # Keep null watermarks so quarantine mode can capture them.
+            source = source.where(watermark.isNull() | (watermark > previous))
 
     if transform is not None:
         source = transform(source)
@@ -45,20 +59,64 @@ def run(spark, config, transform=None):
             (*config.keys, *config.not_null, *((config.watermark,) if config.watermark else ()))
         )
     )
+    if config.quarantine is not None:
+        return _run_with_quarantine(spark, config, source, required)
+
     batch = source.persist()
-    view = f"iceberg_etl_{uuid4().hex}"
-    registered = False
     try:
         require_non_null(batch, required)
         require_unique(batch, config.keys)
         count = batch.count()
         tables.prepare(spark, config)
-        if count:
-            batch.createOrReplaceTempView(view)
-            registered = True
-            tables.merge(spark, config, view)
+        _merge(spark, count, batch, lambda view: tables.merge(spark, config, view))
         return {"rows": count, "checkpoint": tables.checkpoint(spark, config)}
     finally:
-        if registered:
-            spark.catalog.dropTempView(view)
         batch.unpersist()
+
+
+def _run_with_quarantine(spark, config, source, required):
+    row_hash = F.sha2(F.to_json(F.struct(*(F.col(name) for name in config.schema))), 256)
+    source = source.withColumn(HASH, row_hash)
+    if spark.catalog.tableExists(config.quarantine.table_name):
+        # A row already in quarantine is never reconsidered. Delete it there to retry it.
+        known = spark.table(config.quarantine.table_name).select(HASH)
+        source = source.join(known, HASH, "left_anti")
+    batch = classify(source, required, config.keys).persist()
+    try:
+        total, rejected, reasons = summarize(batch)
+        if total and rejected / total > config.quarantine.max_fraction:
+            raise QualityError(
+                f"{rejected} of {total} rows failed quality checks, above "
+                f"quarantine.max_fraction {config.quarantine.max_fraction}"
+            )
+        valid = batch.where(F.size(REASONS) == 0).drop(REASONS, HASH)
+        bad = (
+            batch.where(F.size(REASONS) > 0)
+            .withColumn("_etl_reason", F.array_join(REASONS, ","))
+            .withColumn("_etl_quarantined_at", F.current_timestamp())
+            .drop(REASONS)
+            .dropDuplicates([HASH])
+        )
+        tables.prepare(spark, config)
+        # Commit rejects first. If the target merge then fails, a retry skips them.
+        _merge(spark, rejected, bad, lambda view: tables.quarantine(spark, config, view))
+        _merge(spark, total - rejected, valid, lambda view: tables.merge(spark, config, view))
+        return {
+            "rows": total - rejected,
+            "checkpoint": tables.checkpoint(spark, config),
+            "quarantined": rejected,
+            "quality": reasons,
+        }
+    finally:
+        batch.unpersist()
+
+
+def _merge(spark, count, frame, write):
+    if not count:
+        return
+    view = f"iceberg_etl_{uuid4().hex}"
+    frame.createOrReplaceTempView(view)
+    try:
+        write(view)
+    finally:
+        spark.catalog.dropTempView(view)

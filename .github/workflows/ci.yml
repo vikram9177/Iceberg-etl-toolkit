@@ -46,3 +46,7 @@ jobs:
             --config examples/orders.yaml --warehouse /state/warehouse > smoke.log
           cat smoke.log
           jq -e 'select(.event == "completed" and .rows == 2 and .checkpoint == 2)' smoke.log
+          docker run --rm -v iceberg-ci:/state iceberg-etl run \
+            --config examples/orders-quarantine.yaml --warehouse /state/warehouse > quarantine.log
+          cat quarantine.log
+          jq -e 'select(.event == "completed" and .rows == 3 and .quarantined == 3)' quarantine.log

@@ -2,7 +2,7 @@
 
 A new MIT-licensed open-source initiative for small data teams building batch data lakes with Apache Iceberg, PySpark, and AWS. Define a file-to-table pipeline in YAML, run it locally, and deploy the same pipeline to AWS Glue when you need a shared catalog and managed compute.
 
-- Keyed Iceberg `MERGE` from NDJSON or Parquet, with validation before each write.
+- Keyed Iceberg `MERGE` from NDJSON or Parquet, with validation before each write and optional quarantine of rows that fail null or key checks.
 - Incremental ingestion with a checkpoint derived from the committed target table.
 - Iceberg v2 table creation, identity partitioning, opt-in nullable column additions, and bin-pack compaction.
 - JSON application events, Iceberg commit retries, and AWS SDK retries.
