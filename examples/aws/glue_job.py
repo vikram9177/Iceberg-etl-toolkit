@@ -8,7 +8,7 @@ import yaml
 from awsglue.utils import getResolvedOptions
 from botocore.config import Config
 
-from iceberg_etl.cli import event, execute
+from iceberg_etl.cli import event, execute, failure
 from iceberg_etl.config import UniqueMappingLoader, parse
 from iceberg_etl.spark import session
 
@@ -31,7 +31,7 @@ def main():
         result = execute(spark, config, "run")
         event("info", "completed", table=config.label, command="run", **result)
     except Exception as exc:
-        event("error", "failed", table=config.label, error=type(exc).__name__)
+        event("error", "failed", table=config.label, **failure(exc))
         raise
     finally:
         spark.stop()

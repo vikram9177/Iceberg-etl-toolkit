@@ -23,7 +23,10 @@ def session(catalog, warehouse, backend="hadoop", master=None, jar=None, glue_ca
     )
     if backend == "hadoop":
         if not warehouse or "://" in warehouse and not warehouse.startswith(("file://", "hdfs://")):
-            raise ConfigError("Hadoop catalog requires a filesystem with atomic rename")
+            raise ConfigError(
+                "Hadoop catalog requires a filesystem with atomic rename; use a local path, "
+                "file:// or hdfs:// warehouse, or the Glue catalog for S3"
+            )
         builder = builder.config(f"{prefix}.type", "hadoop")
         if jar:
             builder = builder.config("spark.jars", jar)

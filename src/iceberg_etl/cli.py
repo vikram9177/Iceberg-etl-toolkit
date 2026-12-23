@@ -19,6 +19,23 @@ def event(level, name, **fields):
     print(json.dumps(record), file=sys.stderr if level == "error" else sys.stdout, flush=True)
 
 
+def failure(exc):
+    """Describe an exception for the failed event.
+
+    The toolkit's own errors name settings and columns, never row values, so their messages
+    are printed. Other errors (Spark, AWS) can echo source data and are reported by class only.
+    """
+    explained = [ConfigError]
+    # quality imports Spark; it is only loaded if a quality check could have raised.
+    quality = sys.modules.get(f"{__package__}.quality")
+    if quality is not None:
+        explained.append(quality.QualityError)
+    fields = {"error": type(exc).__name__}
+    if isinstance(exc, tuple(explained)):
+        fields["message"] = str(exc)
+    return fields
+
+
 def execute(spark, config, command):
     from . import tables
     from .pipeline import run
@@ -62,7 +79,7 @@ def main(argv=None):
     except Exception as exc:
         if args.debug:
             raise
-        event("error", "failed", error=type(exc).__name__, command=args.command)
+        event("error", "failed", **failure(exc), command=args.command)
         return 1
     finally:
         if spark is not None:

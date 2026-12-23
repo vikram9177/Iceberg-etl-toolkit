@@ -50,6 +50,12 @@ finally:
 - `checkpoint` reads the committed high watermark without modifying the table.
 - `compact` runs Iceberg's `rewrite_data_files` in bin-pack mode. Compaction rewrites eligible small files without changing logical rows or the checkpoint. Snapshot expiration and orphan cleanup are separate Iceberg operations.
 
-CLI failures return a nonzero exit code and an error class. Use `--debug` in a restricted environment to see the traceback. Spark and service logs can contain source paths or data parsing details. Iceberg retries eligible optimistic commit failures internally. A failed data-quality check requires a corrected batch before retry.
+CLI failures return a nonzero exit code and a `failed` JSON event on stderr. Configuration and data-quality errors include a `message` that names the setting or columns involved, and suggests the closest key for likely typos:
+
+```json
+{"level": "error", "event": "failed", "error": "ConfigError", "message": "Unknown keys in configuration: add_column (did you mean add_columns?)", "command": "validate"}
+```
+
+These messages never contain row values. Other failures, such as Spark or AWS errors, report only the error class because their messages can echo source data. Use `--debug` in a restricted environment to see the full traceback. The example Glue job logs the same `failed` event before re-raising. Spark and service logs can contain source paths or data parsing details. Iceberg retries eligible optimistic commit failures internally. A failed data-quality check requires a corrected batch before retry.
 
 The source prefix may be scanned on each run, and checkpoint reads use a target aggregation. For high-volume pipelines, measure both scans, keep input batches bounded, and choose partition columns that fit your read and write patterns. The local Hadoop catalog requires atomic rename. Use the Glue catalog for S3 warehouses.
