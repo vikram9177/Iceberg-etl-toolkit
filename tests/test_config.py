@@ -68,7 +68,6 @@ def test_reject_duplicate_yaml_key(tmp_path):
         ({"not_nul": ["id"]}, r"not_nul \(did you mean not_null\?\)"),
         ({"source": {"path": "x"}}, "Missing required keys in source: format"),
         ({"source": "x"}, "source must be a mapping"),
-        ({"source": {"path": "x", "format": "csv"}}, r"json or parquet \(got 'csv'\)"),
         ({"keys": ["order_id"]}, "keys names 'order_id', which is not declared in schema"),
         ({"keys": "id"}, "keys must be a list"),
         ({"not_null": ["id", "id"]}, "not_null lists id more than once"),

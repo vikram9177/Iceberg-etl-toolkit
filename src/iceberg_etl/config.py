@@ -118,7 +118,7 @@ def parse(raw):
     if not isinstance(source["path"], str) or not source["path"].strip():
         raise ConfigError("source.path must be a nonempty string")
     if source["format"] not in ("json", "parquet"):
-        raise ConfigError(f"source.format must be json or parquet (got {source['format']!r})")
+        raise ConfigError("source.format must be json or parquet")
     if not isinstance(cfg["target"], str) or len(cfg["target"].split(".")) != 3:
         raise ConfigError("target must be catalog.namespace.table")
     table = tuple(map(identifier, cfg["target"].split(".")))
